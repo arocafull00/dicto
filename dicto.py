@@ -435,7 +435,6 @@ class Engine:
         self.app = app
         self.parakeet = None
         self.stream = None
-        self.device = None
         self.chunks = []
         self.parts = []
         self.audio = threading.Event()
@@ -453,22 +452,27 @@ class Engine:
                 self.app.notify("Descargando el modelo de voz (~640 MB). Solo pasa la primera vez.")
             self.parakeet = load_parakeet()
             warm_up(lambda: self.parakeet.recognize(np.zeros(RATE, np.float32), sample_rate=RATE))
-        if self.stream is None or cfg["device"] != self.device:
-            if self.stream:
-                self.stream.close()
-            try:
-                self.stream = sd.InputStream(
-                    samplerate=RATE,
-                    channels=1,
-                    dtype="float32",
-                    device=find_device(cfg["device"]),
-                    callback=self.callback,
-                )
-            except Exception:
-                self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", callback=self.callback)
-            self.stream.start()
-            self.device = cfg["device"]
         self.app.set_status("idle")
+
+    def open_stream(self):
+        sd._terminate()
+        sd._initialize()
+        try:
+            self.stream = sd.InputStream(
+                samplerate=RATE,
+                channels=1,
+                dtype="float32",
+                device=find_device(self.app.cfg["device"]),
+                callback=self.callback,
+            )
+        except Exception:
+            self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", callback=self.callback)
+        self.stream.start()
+
+    def close_stream(self):
+        if self.stream:
+            self.stream.close()
+            self.stream = None
 
     def callback(self, indata, frames, t, status):
         if self.recording:
@@ -508,6 +512,12 @@ class Engine:
         self.chunks = []
         self.parts = []
         self.level = 0.0
+        try:
+            self.open_stream()
+        except Exception as e:
+            self.close_stream()
+            self.app.notify(f"No se pudo abrir el micrófono: {e}")
+            return
         self.recording = True
         self.worker = threading.Thread(target=self.transcribe_live, daemon=True)
         self.worker.start()
@@ -551,6 +561,7 @@ class Engine:
         cfg = self.app.cfg
         self.recording = False
         self.audio.set()
+        self.close_stream()
         if cfg["sounds"]:
             beep(False)
         seconds = sum(map(len, self.chunks)) / RATE
